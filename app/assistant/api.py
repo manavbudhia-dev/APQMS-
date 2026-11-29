@@ -20,7 +20,7 @@ import sys
 import threading
 import traceback
 
-from app.assistant import bot, core, telegram, tokens
+from app.assistant import bot, core, po, telegram, tokens
 from app.assistant.core import PROFORMA, QUOTATION, AssistantError
 
 _KIND_SEG = {'quotations': QUOTATION, 'proformas': PROFORMA, 'proforma': PROFORMA}
@@ -122,6 +122,21 @@ class AssistantApiMixin:
                 return self._api_json({'customers': core.search_customers(q('q'), _limit(q('limit')))})
             if path == '/api/v1/items':
                 return self._api_json({'items': core.search_items(q('q'), _limit(q('limit')))})
+            if path == '/api/v1/purchase_orders':
+                return self._api_json({'purchase_orders': [po.public(r) for r in po.list_pos(
+                    q('q'), q('status'), q('limit', '20'))]})
+            m = re.fullmatch(r'/api/v1/purchase_orders/(\d+)(/file)?', path)
+            if m:
+                row = po.require(m.group(1))
+                if m.group(2):
+                    data = po.file_bytes(row)
+                    if data is None:
+                        return self._api_error(404, 'not_found', 'This purchase order has no stored file.')
+                    name = re.sub(r'[^\w.\-]+', '_', row['file_name'] or row['stored_file'])
+                    return self.send(data, 200, [
+                        ('Content-Type', row['media_type'] or 'application/octet-stream'),
+                        ('Content-Disposition', f'attachment; filename="{name}"')] + _cors_headers())
+                return self._api_json({'purchase_order': po.public(row)})
             m = re.fullmatch(r'/api/v1/(quotations|proformas?)', path)
             if m:
                 kind = _KIND_SEG[m.group(1)]
@@ -160,6 +175,30 @@ class AssistantApiMixin:
             return self._api_json(out, 200 if reply.ok else 422)
         if path == '/api/v1/customers':
             return self._api_json({'customer': core.create_customer(body)}, 201)
+        if path == '/api/v1/purchase_orders':
+            row, created = po.receive(body, user['id'])
+            out = {'purchase_order': po.public(row), 'created': created, 'telegram_notified': 0}
+            if created and body.get('notify', True) is not False:
+                out['telegram_notified'] = telegram.notify_purchase_order(row)
+            return self._api_json(out, 201 if created else 200)
+        m = re.fullmatch(r'/api/v1/purchase_orders/(\d+)/(proforma|notify)', path)
+        if m:
+            row = po.require(m.group(1))
+            if m.group(2) == 'notify':
+                return self._api_json({'telegram_notified': telegram.notify_purchase_order(row)})
+            values = po.values_of(row)
+            if body.get('customer'):
+                c = core.resolve_customer(body['customer'])
+                values['_customer_id'], values['_customer_name'] = c['id'], c['company_name']
+            for k in ('po_number', 'po_date', 'discount_percent', 'payment_terms', 'delivery_terms',
+                      'price_basis', 'gst_percent'):
+                if k in body:
+                    values[k] = body[k]
+            if isinstance(body.get('items'), list):
+                values['items'] = body['items']
+            doc = po.to_proforma(row['id'], user['id'], values)
+            doc['pdf_url'] = self._api_base_url() + doc['pdf_path']
+            return self._api_json({'document': doc}, 201)
         m = re.fullmatch(r'/api/v1/(quotations|proformas?)', path)
         if m:
             doc = core.create_document(_KIND_SEG[m.group(1)], body, user['id'])
@@ -274,6 +313,38 @@ def openapi_spec(base_url):
                 'requestBody': {'required': True, 'content': {'application/json': {'schema': {
                     'type': 'object', 'required': ['status'], 'properties': {
                         'status': {'type': 'string', 'enum': core.STATUSES[QUOTATION]}}}}}},
+                'responses': ok}},
+            '/api/v1/purchase_orders': {
+                'get': {'operationId': 'listPurchaseOrders', 'summary': 'Purchase orders received (latest first)',
+                        'parameters': [{'name': n, 'in': 'query', 'schema': {'type': 'string'}}
+                                       for n in ('q', 'status', 'limit')],
+                        'responses': ok},
+                'post': {'operationId': 'receivePurchaseOrder',
+                         'summary': 'Receive a customer PO (OCR text and/or file); values are read and '
+                                    'sent to Telegram for confirmation',
+                         'requestBody': {'required': True, 'content': {'application/json': {'schema': {
+                             'type': 'object', 'properties': {
+                                 'content': {'type': 'string', 'description': 'OCR text of the PO'},
+                                 'file_base64': {'type': 'string', 'description': 'PDF / JPG / PNG, max 15 MB'},
+                                 'file_name': {'type': 'string'}, 'title': {'type': 'string'},
+                                 'created': {'type': 'string', 'description': 'Document date, YYYY-MM-DD'},
+                                 'source': {'type': 'string', 'description': 'e.g. docvault'},
+                                 'external_id': {'type': 'string',
+                                                 'description': 'Id in the source system; re-posting it is a no-op'},
+                                 'reextract': {'type': 'boolean'}, 'notify': {'type': 'boolean'}}}}}},
+                         'responses': ok}},
+            '/api/v1/purchase_orders/{id}': {'get': {
+                'operationId': 'getPurchaseOrder', 'summary': 'One purchase order with the values read',
+                'parameters': [{'name': 'id', 'in': 'path', 'required': True, 'schema': {'type': 'integer'}}],
+                'responses': ok}},
+            '/api/v1/purchase_orders/{id}/proforma': {'post': {
+                'operationId': 'purchaseOrderToProforma',
+                'summary': 'Make a Draft proforma from a purchase order (optional overrides)',
+                'parameters': [{'name': 'id', 'in': 'path', 'required': True, 'schema': {'type': 'integer'}}],
+                'requestBody': {'content': {'application/json': {'schema': {'type': 'object', 'properties': {
+                    'customer': {'type': 'string'}, 'po_number': {'type': 'string'},
+                    'po_date': {'type': 'string'}, 'discount_percent': {'type': 'number'},
+                    'items': {'type': 'array', 'items': {'type': 'object'}}}}}}},
                 'responses': ok}},
             '/api/v1/quotations/{ref}/proforma': {'post': {
                 'operationId': 'convertToProforma', 'summary': 'Make a proforma from a quotation',

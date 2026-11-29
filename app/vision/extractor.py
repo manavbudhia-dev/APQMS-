@@ -430,7 +430,15 @@ def _text_of(response):
     return ''.join(b.text for b in response.content if getattr(b, 'type', '') == 'text')
 
 
-def _call(client, messages, system=SYSTEM_PROMPT, compat=False):
+def _compat_instruction(schema):
+    if schema is EXTRACTION_SCHEMA:
+        return COMPAT_JSON_INSTRUCTION
+    return ('\n\nOutput format: reply with ONLY one JSON object (no markdown, no code fences, '
+            'no other text) that matches this JSON schema exactly:\n' + json.dumps(schema))
+
+
+def _call(client, messages, system=SYSTEM_PROMPT, compat=False, schema=None):
+    schema = schema or EXTRACTION_SCHEMA
     model = ai_settings()['model']
     if compat or isinstance(client, OpenAICompatClient):
         # Only the basic Messages API fields, which every Anthropic-compatible
@@ -439,7 +447,7 @@ def _call(client, messages, system=SYSTEM_PROMPT, compat=False):
         return client.messages.create(
             model=model,
             max_tokens=COMPAT_MAX_TOKENS,
-            system=system + COMPAT_JSON_INSTRUCTION,
+            system=system + _compat_instruction(schema),
             messages=messages,
         )
     return client.beta.messages.create(
@@ -449,7 +457,7 @@ def _call(client, messages, system=SYSTEM_PROMPT, compat=False):
         fallbacks='default',          # a safety decline re-runs on Anthropic's recommended model
         system=[{'type': 'text', 'text': system, 'cache_control': {'type': 'ephemeral'}}],
         output_config={'effort': EFFORT,
-                       'format': {'type': 'json_schema', 'schema': EXTRACTION_SCHEMA}},
+                       'format': {'type': 'json_schema', 'schema': schema}},
         messages=messages,
     )
 
@@ -505,14 +513,28 @@ def extract_text(text, client=None):
     return _run(client, messages, TEXT_SYSTEM_PROMPT, False)
 
 
-def _run(client, messages, system, changed):
+def run_structured(text_prompt, system, schema, validator, client=None, attachments=None):
+    """One text-only extraction with a caller-supplied JSON schema and
+    validator (used by the purchase-order reader). Same provider handling,
+    compat fallback and one JSON retry as the sheet extraction."""
+    if client is None:
+        ok, reason = available()
+        if not ok:
+            raise ExtractionError(reason)
+        client = make_client()
+    content = list(attachments or []) + [{'type': 'text', 'text': text_prompt}]
+    messages = [{'role': 'user', 'content': content}]
+    return _run(client, messages, system, False, schema, validator)
+
+
+def _run(client, messages, system, changed, schema=None, validator=None):
     usage = {'input_tokens': 0, 'output_tokens': 0}
     last_text, last_err = '', ''
     for attempt in (1, 2):
         global _compat_learned, _openai_learned
         compat = _use_compat() or isinstance(client, OpenAICompatClient)
         try:
-            response = _call(client, messages, system, compat)
+            response = _call(client, messages, system, compat, schema)
         except Exception as e:
             st = ai_settings()
             if (st['protocol'] == 'auto' and anthropic is not None and not isinstance(client, OpenAICompatClient)
@@ -521,7 +543,7 @@ def _run(client, messages, system, changed):
                 _openai_learned = True
                 client = OpenAICompatClient()
                 try:
-                    response = _call(client, messages, system, True)
+                    response = _call(client, messages, system, True, schema)
                 except Exception as e2:
                     raise ExtractionError(_api_error_message(e2)) from e2
             elif (not compat and ai_settings()['compat'] == 'auto' and anthropic is not None
@@ -530,7 +552,7 @@ def _run(client, messages, system, changed):
                 # output_config, cache_control...). Send the basic request.
                 _compat_learned = True
                 try:
-                    response = _call(client, messages, system, True)
+                    response = _call(client, messages, system, True, schema)
                 except Exception as e2:
                     raise ExtractionError(_api_error_message(e2)) from e2
             else:
@@ -559,7 +581,7 @@ def _run(client, messages, system, changed):
                 continue
             raise ExtractionError('The AI model did not return valid data twice in a row. '
                                   'Please try again or enter the values manually.', raw_text=last_text)
-        data, _problems = validate(parsed)
+        data, _problems = (validator or validate)(parsed)
         return ExtractionResult(data=data, raw_text=last_text,
                                 model=getattr(response, 'model', None) or ai_settings()['model'],
                                 attempts=attempt, usage=usage, preprocessed=changed)

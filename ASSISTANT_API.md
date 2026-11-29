@@ -156,6 +156,35 @@ Browser-based app se direct call karni ho to `APQMS_API_CORS_ORIGINS=https://you
 
 ---
 
+## 3b. Customer ke Purchase Order → Proforma (DocVault se)
+
+DocVault (local document organizer) mein jab koi document **P.O.** tag ke saath aata hai, wo uska OCR text + scan `POST /api/v1/purchase_orders` par bhejta hai. APQMS:
+
+1. AI se values padhta hai: buyer, GSTIN, PO no / date, items, qty, rate, discount, GST, payment / delivery terms. Handwritten PO number ke liye scan bhi AI ko jaata hai (PDF / JPG / PNG). AI key na ho to regex reader chalta hai (sab ⚠️ ke saath).
+2. Buyer ko aapki customer list se match karta hai (GSTIN ya naam).
+3. Telegram par scan + values bhejta hai. ⚠️ wali values scan se milao.
+4. Sudhaar: `po PD/9218`, `date 02-11-2026`, `rate 1380`, `qty 60`, `discount 3`, `no discount`, `customer Budhewal`, `item 2 rate 500`, `add item 10 nos bearing 6205 @ 250`, `remove item 2`, `payment ...`, `delivery ...`.
+5. `ok` / `proforma bana do` → **Draft proforma** (order no + date PO wale, rate discount ke baad, terms PO wali) + PDF. Customer list mein nahi hai to `ok new` (PO wale naam / GSTIN / address se naya customer). `cancel` → PO chhod do.
+
+Kabhi bhi: `purchase orders` (list), `budhewal po` (customer ka PO kholo), `po #12`.
+
+PO OCR mein discount ki line aksar chhoot jaati hai — tab totals (82,800 → 80,316) se 3% nikal kar ⚠️ ke saath dikhata hai.
+
+| Method | Path | Kaam |
+|---|---|---|
+| POST | `/api/v1/purchase_orders` | `{content, file_base64?, file_name?, title?, created?, source, external_id, notify?}` — same `source`+`external_id` dobara bhejne par kuch nahi hota (`reextract: true` se dobara padhega) |
+| GET | `/api/v1/purchase_orders?q=&status=` | list (`extracted` / `failed` / `converted` / `dismissed`) |
+| GET | `/api/v1/purchase_orders/{id}` | values |
+| GET | `/api/v1/purchase_orders/{id}/file` | original scan |
+| POST | `/api/v1/purchase_orders/{id}/proforma` | proforma banao (optional overrides: `customer`, `po_number`, `po_date`, `discount_percent`, `items`) |
+| POST | `/api/v1/purchase_orders/{id}/notify` | Telegram par dobara bhejo |
+
+Env (optional): `APQMS_COMPANY_NAME` (default "Aypee Industries" — AI ko batata hai ki ye hum hain, buyer nahi), `APQMS_PO_DIR` (scans kahan save hon; default database ke paas `po_uploads/`).
+
+DocVault side: Settings → **APQMS** mein site URL + API token daalo, "Auto-send P.O." on karo.
+
+---
+
 ## 4. CLI
 
 Server par (direct database):
@@ -189,6 +218,7 @@ python3 apqms_cli.py list proforma
 | `app/assistant/parser.py` | Chat message → intent |
 | `app/assistant/bot.py` | Intent → reply text + PDF |
 | `app/assistant/api.py` | `/api/v1/*` endpoints + OpenAPI spec |
+| `app/assistant/po.py`, `po_bot.py` | Purchase orders: store, AI/regex reading, PO → proforma, Telegram flow |
 | `app/assistant/sheet_bot.py` | Paste kiye sheet text ka flow (values → sudhaar → ok → quotation) |
 | `app/assistant/telegram.py` | Telegram webhook / polling |
 | `app/assistant/tokens.py` | API tokens (sirf SHA-256 hash store hota hai) + chat context |
@@ -196,4 +226,4 @@ python3 apqms_cli.py list proforma
 | `apqms_cli.py` | CLI |
 | `tests/test_assistant.py`, `tests/test_sheet_bot.py` | Tests: `python3 -m unittest discover -s tests` |
 
-Nayi tables (`api_tokens`, `assistant_context`) pehli baar use hone par apne aap ban jaati hain.
+Nayi tables (`api_tokens`, `assistant_context`, `purchase_orders`) pehli baar use hone par apne aap ban jaati hain.

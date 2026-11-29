@@ -161,6 +161,20 @@ def recall(chat_key):
     return (row['kind'], row['doc_id']) if row else (None, None)
 
 
+def recall_full(chat_key):
+    """-> (kind, doc_id, updated_at 'YYYY-MM-DD HH:MM:SS' UTC) or (None, None, None)"""
+    if not chat_key:
+        return None, None, None
+    ensure_schema()
+    db = get_db()
+    try:
+        row = db.execute("SELECT kind, doc_id, updated_at FROM assistant_context WHERE chat_key=?",
+                         (str(chat_key)[:100],)).fetchone()
+    finally:
+        db.close()
+    return (row['kind'], row['doc_id'], str(row['updated_at'])) if row else (None, None, None)
+
+
 # ── pending question per chat (e.g. "did you mean customer X?") ──
 PENDING_MINUTES = 30
 
