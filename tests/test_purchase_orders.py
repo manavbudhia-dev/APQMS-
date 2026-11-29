@@ -65,7 +65,7 @@ class PurchaseOrders(unittest.TestCase):
     def setUpClass(cls):
         database.init_db()
         db = database.get_db()
-        for name in ('Krishna Sugar Mills Ltd.', 'Budhewal Coop Sugar Mills Ltd.'):
+        for name in ('Budhewal Coop Sugar Mills Ltd.',):
             if not db.execute("SELECT 1 FROM customers WHERE company_name=?", (name,)).fetchone():
                 db.execute("INSERT INTO customers (contact_person, company_name) VALUES ('X', ?)", (name,))
         db.commit()
@@ -80,6 +80,7 @@ class PurchaseOrders(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         telegram._call, telegram._send_document, extractor.available, extractor.make_client = cls.orig
+        po_bot._forget('tg:111')            # other test modules share the chat id / database
         cls.server.shutdown()
         cls.server.server_close()
 

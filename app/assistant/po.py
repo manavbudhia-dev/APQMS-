@@ -32,6 +32,7 @@ from datetime import datetime
 from database import DB_PATH, get_db
 from app.assistant import core
 from app.assistant.core import PROFORMA, AssistantError
+from app.assistant.parser import norm_unit
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
 MAX_CONTENT_CHARS = 20000
@@ -678,7 +679,7 @@ def proforma_lines(values):
         if d and it.get('rate'):
             spec = (spec + '; ' if spec else '') + f'Basic rate Rs. {core._fmt_num(it["rate"])} less {core._fmt_num(d)}% discount'
         lines.append({'item': it['description'], 'specification': spec[:300], 'quantity': it.get('quantity'),
-                      'unit': it.get('unit') or core.DEFAULT_UNIT,
+                      'unit': norm_unit(it.get('unit') or '') or (it.get('unit') or core.DEFAULT_UNIT),
                       'rate': net_rate(it['rate'], d) if it.get('rate') else None, 'no_catalog': True})
     return lines
 
@@ -728,9 +729,9 @@ def to_proforma(po_id, user_id, values=None):
     subject = 'Supply against your Purchase Order'
     if values.get('po_number'):
         subject += f' No. {values["po_number"]}' + (f' dated {values["po_date"]}' if values.get('po_date') else '')
-    notes = f'Created from purchase order #{po["id"]}' + (f' ({po["source"]} {po["external_id"]})' if po.get('external_id') else '')
-    if values.get('quotation_ref'):
-        notes += f'\nReference: quotation {values["quotation_ref"]}'
+    # Notes are printed on the customer's PDF: keep internal ids out (the PO record links to the proforma).
+    ref = values.get('quotation_ref') or ''
+    notes = f'Reference: our quotation {ref}' if ref and not re.match(r'(?i)^\s*nil\b', ref) else ''
     doc = core.create_document(PROFORMA, {
         'customer_id': values['_customer_id'], 'items': proforma_lines(values),
         'order_no': values.get('po_number') or '', 'order_date': values.get('po_date') or '',

@@ -317,7 +317,9 @@ def convert(row, values, user, chat_key, attach_pdf):
     txt = format_doc(doc, f"✅ Proforma {doc['number']} ban gayi (PO #{row['id']}"
                           + (f", PO No. {values['po_number']}" if values.get('po_number') else '') + ') — Draft')
     if values.get('discount_percent'):
-        txt += f"\n\nRate mein {core._fmt_num(values['discount_percent'])}% discount laga diya hai (specification mein likha hai)."
+        d = values['discount_percent']
+        txt += '\n\n' + '\n'.join(f"Rate: {core._fmt_num(it['rate'])} − {core._fmt_num(d)}% = {core._fmt_num(po.net_rate(it['rate'], d))}"
+                                for it in values.get('items') or [] if it.get('rate'))
     if not attach_pdf:
         return Reply(txt, data={'document': doc, 'purchase_order_id': row['id']})
     pdf, name = core.render_pdf(PROFORMA, doc['id'])
