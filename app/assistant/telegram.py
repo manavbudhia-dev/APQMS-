@@ -101,14 +101,14 @@ def _call(method, params=None, timeout=30):
         return json.loads(r.read().decode())
 
 
-def _send_document(chat_id, filename, content, caption=''):
+def _send_document(chat_id, filename, content, caption='', content_type='application/pdf'):
     boundary = uuid.uuid4().hex
     parts = []
     for k, v in (('chat_id', str(chat_id)), ('caption', caption[:1000])):
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
     safe = filename.replace('"', '').replace('\r', '').replace('\n', '')
     parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{safe}"\r\n'
-                 f'Content-Type: application/pdf\r\n\r\n'.encode() + content + b'\r\n')
+                 f'Content-Type: {content_type}\r\n\r\n'.encode() + content + b'\r\n')
     parts.append(f'--{boundary}--\r\n'.encode())
     req = urllib.request.Request(f'{api_base()}/bot{bot_token()}/sendDocument', data=b''.join(parts),
                                  headers=_headers(f'multipart/form-data; boundary={boundary}'))
@@ -198,6 +198,29 @@ def handle_update(update):
             send_text(update['message']['chat']['id'], '⚠️ Kuch galat ho gaya. Dobara try karein.')
         except Exception:
             pass
+
+
+def notify_purchase_order(row):
+    """Send a newly received purchase order to every allowed chat and make
+    it that chat's pending PO. -> number of chats reached. Never raises."""
+    from app.assistant import po, po_bot
+    if not bot_token():
+        return 0
+    sent = 0
+    data = po.file_bytes(row)
+    for chat_id in sorted(allowed_chats()):
+        try:
+            if data:
+                _send_document(chat_id, row.get('file_name') or row['stored_file'], data,
+                               caption=f'PO #{row["id"]} — original scan',
+                               content_type=row.get('media_type') or 'application/octet-stream')
+            send_text(chat_id, po_bot.notify_text(row))
+            po_bot.remember(f'tg:{chat_id}', row['id'])
+            sent += 1
+        except Exception as e:
+            traceback.print_exc(file=sys.stderr)
+            record_last(chat_id=chat_id, text=f'PO #{row["id"]}', result='PO notify ERROR ' + _err_text(e))
+    return sent
 
 
 def set_webhook(base_url):

@@ -11,7 +11,7 @@ import re
 
 from dataclasses import dataclass, field
 
-from app.assistant import core, sheet_bot, tokens
+from app.assistant import core, po_bot, sheet_bot, tokens
 from app.assistant.core import PROFORMA, QUOTATION, AssistantError
 from app.assistant.parser import parse
 from app.generators.pdf_generator import _indian_format
@@ -45,6 +45,11 @@ galti ho to:  rate 8360  |  delivery 8  |  cancel
 7) Naya customer:
 add customer Shree Ram Sugars
 contact: Ramesh   phone: 98xxxxxxx   gstin: 09XXXXX
+
+8) Customer ke Purchase Order (DocVault se aate hain):
+bot values dikhayega — sudhaar:  po PD/9218  |  date 02-11-2026  |  rate 1380  |  discount 3
+sahi ho to:  ok  (ya: proforma bana do)  → proforma + PDF
+purchase orders  |  budhewal po  |  po #12
 
 Tips: rate na likhein to catalog rate lagega. Unit: mtr, pcs, kg, nos, set...
 Nayi documents hamesha Draft banti hain — app mein check karke Sent karein."""
@@ -125,6 +130,10 @@ def handle(text, user, chat_key=None, attach_pdf=True, notify=None):
         r = sheet_bot.handle_pending(text, user, chat_key, attach_pdf)
         if r is not None:
             return r
+        # A purchase order (from DocVault) waiting for "ok" / corrections?
+        r = po_bot.handle_pending(text, user, chat_key, attach_pdf)
+        if r is not None:
+            return r
         # Text copied off a hand-edited quotation sheet -> AI extraction.
         if sheet_bot.looks_like_sheet(text):
             return sheet_bot.start(text, user, chat_key, notify)
@@ -203,6 +212,9 @@ def _create(kind, args, user, chat_key, attach_pdf):
 
 
 def _handle(text, user, chat_key, attach_pdf):
+    r = po_bot.handle_command(text, user, chat_key)
+    if r is not None:
+        return r
     intent = parse(text)
     name = intent['intent']
 

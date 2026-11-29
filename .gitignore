@@ -14,3 +14,6 @@ ADMIN_CREDENTIALS.txt
 vision_uploads/
 ocr_uploads/
 tmp/
+
+# Purchase-order scans received from DocVault
+po_uploads/
